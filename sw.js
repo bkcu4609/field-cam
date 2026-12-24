@@ -1,4 +1,4 @@
-const CACHE = 'fieldcam-pwa-v2';
+const CACHE = 'fieldcam-pwa-v3';
 const ASSETS = ['./S23_GPS方位角相機.html', './manifest.json'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
@@ -6,7 +6,7 @@ self.addEventListener('install', (e) => {
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
 });
-// 網路優先（確保 GitHub Pages 更新後馬上拿到新版），離線時自動退回快取
+// 網路優先：確保 GitHub Pages 更新後馬上載入新版，工地離線時仍可使用快取
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
   e.respondWith(
