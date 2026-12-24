@@ -1,0 +1,1425 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#0f172a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="./manifest.json">
+<title>現場勘查 GPS＋方位角相機 (S23 PWA)</title>
+<style>
+  :root {
+    --bg: #0b0f17;
+    --panel: rgba(15, 23, 42, 0.88);
+    --line: rgba(148, 163, 184, 0.25);
+    --text: #f8fafc;
+    --muted: #cbd5e1;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --bad: #ef4444;
+    --accent: #38bdf8;
+    --font: "Microsoft JhengHei", "微軟正黑體", system-ui, -apple-system, sans-serif;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: var(--bg); color: var(--text); font-family: var(--font);
+    overflow: hidden; overscroll-behavior: none; user-select: none;
+  }
+  #app {
+    position: relative; width: 100%; height: 100dvh;
+    display: flex; flex-direction: column; background: #000;
+  }
+  #envWarn {
+    display: none; background: #7f1d1d; color: #fee2e2; font-size: 12px;
+    padding: 6px 10px; text-align: center; line-height: 1.4; z-index: 40;
+  }
+  .top-hud {
+    position: relative; z-index: 20;
+    padding: max(8px, env(safe-area-inset-top)) 10px 8px;
+    background: linear-gradient(180deg, rgba(0,0,0,0.82), rgba(0,0,0,0.45) 75%, transparent);
+    display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between;
+  }
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 4px 9px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    background: rgba(15, 23, 42, 0.78); border: 1px solid var(--line);
+    backdrop-filter: blur(6px); white-space: nowrap;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #64748b; }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+  .dot.warn { background: var(--warn); box-shadow: 0 0 6px var(--warn); }
+  .dot.bad { background: var(--bad); box-shadow: 0 0 6px var(--bad); }
+  .pill.lens-badge { color: #e0f2fe; border-color: rgba(56,189,248,0.4); font-weight: 500; font-size: 11px; }
+
+  .stage {
+    position: relative; flex: 1; display: flex; align-items: center; justify-content: center;
+    overflow: hidden; background: #000;
+  }
+  /* 4:3 viewfinder box matching output crop so framing is honest */
+  .vf-frame {
+    position: relative; width: 100%; max-height: 100%; aspect-ratio: 4 / 3;
+    overflow: hidden; background: #111827;
+  }
+  @media (orientation: landscape) {
+    .vf-frame { width: auto; height: 100%; max-width: 100%; }
+  }
+  #video {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    object-fit: cover; transform-origin: center center; transition: transform 0.15s ease-out;
+  }
+  .reticle {
+    position: absolute; inset: 0; pointer-events: none; z-index: 5;
+  }
+  .reticle::before, .reticle::after {
+    content: ""; position: absolute; background: rgba(255,255,255,0.48);
+  }
+  .reticle::before { left: 50%; top: 50%; width: 28px; height: 1px; transform: translate(-50%, -50%); }
+  .reticle::after { left: 50%; top: 50%; width: 1px; height: 28px; transform: translate(-50%, -50%); }
+  .grid-lines {
+    position: absolute; inset: 0; pointer-events: none; z-index: 4; display: none;
+    background-image:
+      linear-gradient(to right, rgba(255,255,255,0.18) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255,255,255,0.18) 1px, transparent 1px);
+    background-size: 33.333% 33.333%;
+  }
+  .flash {
+    position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; z-index: 15;
+    transition: opacity 0.18s ease-out;
+  }
+  .flash.on { opacity: 0.72; transition: none; }
+  .cam-error {
+    position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 20px; text-align: center; color: #e2e8f0; gap: 10px; z-index: 10; background: rgba(2,6,23,0.92);
+  }
+  .toast {
+    position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%);
+    background: rgba(15, 23, 42, 0.92); border: 1px solid rgba(56,189,248,0.5);
+    color: #f8fafc; font-size: 12px; padding: 6px 12px; border-radius: 999px;
+    z-index: 25; opacity: 0; pointer-events: none; transition: opacity 0.2s; white-space: nowrap;
+  }
+  .toast.show { opacity: 1; }
+
+  .compass-strip {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 4px 14px; font-size: 11px; color: var(--muted);
+    background: rgba(2, 6, 23, 0.85); border-top: 1px solid rgba(255,255,255,0.08);
+    z-index: 20;
+  }
+  .compass-strip strong { color: #f8fafc; }
+
+  .bottom-bar {
+    z-index: 20; background: #020617;
+    padding: 8px 14px max(14px, env(safe-area-inset-bottom));
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .lens-bar {
+    display: flex; justify-content: center; gap: 8px; align-items: center;
+  }
+  .lens-btn {
+    min-width: 52px; height: 32px; border-radius: 999px;
+    border: 1px solid rgba(148,163,184,0.35); background: rgba(30,41,59,0.8);
+    color: #e2e8f0; font-size: 12px; font-weight: 700; font-family: var(--font);
+    cursor: pointer; transition: all 0.15s;
+  }
+  .lens-btn.active {
+    background: #f8fafc; color: #0f172a; border-color: #f8fafc; transform: scale(1.06);
+  }
+  .lens-btn.missing { opacity: 0.48; border-style: dashed; }
+
+  .controls-row {
+    display: flex; align-items: center; justify-content: space-around;
+  }
+  .shutter-wrap {
+    width: 72px; height: 72px; border-radius: 50%; border: 3px solid #f8fafc;
+    padding: 4px; display: flex; align-items: center; justify-content: center; cursor: pointer;
+    background: transparent;
+  }
+  .shutter-btn {
+    width: 100%; height: 100%; border-radius: 50%; background: #f8fafc;
+    transition: transform 0.08s;
+  }
+  .shutter-wrap:active .shutter-btn { transform: scale(0.88); background: #38bdf8; }
+  .thumb-btn {
+    width: 50px; height: 50px; border-radius: 10px; border: 1.5px solid var(--line);
+    background: #1e293b; overflow: hidden; cursor: pointer; position: relative;
+    display: flex; align-items: center; justify-content: center; color: #94a3b8; font-size: 11px;
+  }
+  .thumb-btn img { width: 100%; height: 100%; object-fit: cover; }
+  .thumb-cnt {
+    position: absolute; right: 2px; bottom: 2px; background: rgba(0,0,0,0.75);
+    color: #fff; font-size: 10px; font-weight: 700; padding: 0 4px; border-radius: 4px;
+  }
+  .icon-btn {
+    min-width: 50px; height: 46px; border-radius: 10px; border: 1px solid var(--line);
+    background: #1e293b; color: #e2e8f0; font-size: 12px; font-family: var(--font);
+    cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+    padding: 0 8px;
+  }
+
+  /* Modals */
+  .modal {
+    position: fixed; inset: 0; background: rgba(2, 6, 23, 0.94); z-index: 60;
+    display: none; flex-direction: column;
+  }
+  .modal.open { display: flex; }
+  .modal-hdr {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: max(12px, env(safe-area-inset-top)) 14px 12px;
+    border-bottom: 1px solid var(--line); background: #0f172a;
+  }
+  .modal-hdr h2 { margin: 0; font-size: 16px; }
+  .modal-body {
+    flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px;
+  }
+  .card {
+    background: #0f172a; border: 1px solid var(--line); border-radius: 12px; padding: 12px;
+  }
+  .card h3 { margin: 0 0 8px; font-size: 13.5px; color: #38bdf8; }
+  .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; font-size: 12.5px; color: var(--muted); }
+  .field:last-child { margin-bottom: 0; }
+  .row-inline { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  input[type="text"], input[type="number"], input[type="url"], select {
+    background: #1e293b; border: 1px solid var(--line); color: #f8fafc;
+    border-radius: 8px; padding: 8px 10px; font-family: var(--font); font-size: 13px; width: 100%;
+  }
+  .btn {
+    padding: 9px 12px; border-radius: 8px; border: 1px solid var(--line);
+    background: #1e293b; color: #f8fafc; font-family: var(--font); font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  .btn.primary { background: #0284c7; border-color: #0284c7; }
+  .btn.success { background: #15803d; border-color: #15803d; }
+  .btn.danger { background: #991b1b; border-color: #991b1b; }
+  .btn.sm { padding: 5px 8px; font-size: 11.5px; }
+  .cam-item {
+    border: 1px solid var(--line); border-radius: 10px; padding: 9px; margin-bottom: 8px;
+    background: #1e293b; display: flex; flex-direction: column; gap: 6px;
+  }
+  .cam-item-title { font-size: 12.5px; font-weight: 700; color: #f8fafc; word-break: break-all; }
+  .cam-item-sub { font-size: 11px; color: #94a3b8; }
+  .cam-assign-row { display: flex; flex-wrap: wrap; gap: 6px; }
+  .gallery-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px;
+  }
+  .g-card {
+    background: #0f172a; border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+    display: flex; flex-direction: column;
+  }
+  .g-card img { width: 100%; aspect-ratio: 4/3; object-fit: cover; display: block; background: #000; }
+  .g-meta { padding: 6px 8px; font-size: 11px; line-height: 1.45; color: var(--muted); }
+  .g-meta strong { color: #f8fafc; font-size: 12px; }
+  .g-actions { display: flex; gap: 4px; padding: 0 8px 8px; }
+  .g-actions .btn { flex: 1; padding: 5px 4px; font-size: 11px; }
+  .hint { font-size: 11.5px; color: #94a3b8; line-height: 1.5; }
+  .note-warn {
+    font-size: 11.5px; background: rgba(245,158,11,0.14); border: 1px solid rgba(245,158,11,0.45);
+    color: #fde68a; border-radius: 8px; padding: 8px 10px; line-height: 1.5;
+  }
+  .modal-footer {
+    padding: 10px 14px max(12px, env(safe-area-inset-bottom));
+    border-top: 1px solid var(--line); background: #0f172a;
+    display: flex; flex-wrap: wrap; gap: 8px;
+  }
+  .modal-footer .btn { flex: 1; min-width: 120px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="envWarn"></div>
+
+  <div class="top-hud">
+    <div class="pill" id="gpsPill"><span class="dot" id="gpsDot"></span><span id="gpsText">GPS 定位中…</span></div>
+    <div class="pill" id="dirPill"><span class="dot" id="dirDot"></span><span id="dirText">方位角 --°</span></div>
+    <div class="pill lens-badge" id="lensStatusBadge">鏡頭初始化中</div>
+  </div>
+
+  <div class="stage">
+    <div class="vf-frame">
+      <video id="video" playsinline autoplay muted></video>
+      <div class="grid-lines" id="gridLines"></div>
+      <div class="reticle" id="reticle"></div>
+      <div class="flash" id="flash"></div>
+      <div class="cam-error" id="camOverlay">
+        <div style="font-size:15px;font-weight:700;">啟動現場勘查相機</div>
+        <div class="hint" id="camErrMsg">按下下方按鈕後會一次要求相機、GPS 定位與羅盤感測器權限。<br>拍照內容<strong>不加任何日期／精度浮水印</strong>，僅寫入 JPG EXIF 與 meta.json。</div>
+        <button class="btn primary" id="btnStartAll">啟動相機與感測器</button>
+      </div>
+      <div class="toast" id="toast"></div>
+    </div>
+  </div>
+
+  <div class="compass-strip">
+    <span id="coordText">座標：等待定位…</span>
+    <span id="tiltText">仰俯：--°</span>
+  </div>
+
+  <div class="bottom-bar">
+    <div class="lens-bar" id="lensBar">
+      <button class="lens-btn" data-lens="0.6x">0.6x</button>
+      <button class="lens-btn active" data-lens="1x">1x</button>
+      <button class="lens-btn" data-lens="2x">2x</button>
+      <button class="lens-btn" data-lens="3x">3x</button>
+    </div>
+    <div class="controls-row">
+      <div class="thumb-btn" id="btnGallery" title="開啟本場次相簿">
+        <span id="thumbPlaceholder">相簿</span>
+        <img id="thumbImg" style="display:none" alt="">
+        <span class="thumb-cnt" id="thumbCnt">0</span>
+      </div>
+      <button class="shutter-wrap" id="btnShutter" aria-label="拍照">
+        <div class="shutter-btn"></div>
+      </button>
+      <button class="icon-btn" id="btnSettings">⚙<span>鏡頭/設定</span></button>
+    </div>
+  </div>
+</div>
+
+<!-- 鏡頭與設定視窗 -->
+<div class="modal" id="settingsModal">
+  <div class="modal-hdr">
+    <h2>⚙ 鏡頭綁定與拍攝設定</h2>
+    <button class="btn sm" data-close="settingsModal">完成</button>
+  </div>
+  <div class="modal-body">
+    <div class="card">
+      <h3>S23 多鏡頭偵測與綁定（0.6x / 1x / 3x）</h3>
+      <div class="note-warn" style="margin-bottom:8px;">
+        Android Chrome 能否直接切換 <strong>0.6x／3x 物理鏡頭</strong>取決於手機系統與瀏覽器對 Camera2 的開放範圍。請按「重新掃描」→ 逐顆點「預覽」→ 綁定對應倍率（會存在本機，只需設一次）。未綁定或未開放的倍率會自動標示並改用硬體／數位變焦裁切。
+      </div>
+      <div class="row-inline" style="margin-bottom:8px;">
+        <span class="hint" id="camCountHint">尚未掃描鏡頭</span>
+        <button class="btn sm primary" id="btnRescanCams">重新掃描鏡頭</button>
+      </div>
+      <div id="camListBox"></div>
+      <button class="btn sm danger" id="btnResetLensMap">清除鏡頭綁定（恢復自動）</button>
+    </div>
+
+    <div class="card">
+      <h3>輸出規格（無浮水印・寫入完整 EXIF）</h3>
+      <div class="field">
+        <label>檔名前綴（選填，例：115鑑521）</label>
+        <input type="text" id="inpPrefix" placeholder="留空則存為 01.jpg、02.jpg…">
+      </div>
+      <div class="field">
+        <label>輸出解析度（統一 4:3 無變形裁切，無任何像素浮水印）</label>
+        <select id="selRes">
+          <option value="1600x1200">1600 × 1200（推薦，兼顧細節與容量）</option>
+          <option value="native">原始串流最大 4:3 裁切</option>
+          <option value="800x600">800 × 600（直接對應附件四版面）</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>JPG 品質（0.80～0.95）</label>
+        <select id="selQuality">
+          <option value="0.92">高畫質（0.92）</option>
+          <option value="0.86" selected>標準（0.86，推薦）</option>
+          <option value="0.78">精簡（0.78）</option>
+        </select>
+      </div>
+      <div class="row-inline" style="margin-top:6px;">
+        <label style="font-size:12.5px;color:#cbd5e1;"><input type="checkbox" id="chkGrid"> 顯示九宮格輔助線（不會印在照片）</label>
+      </div>
+      <div class="row-inline" style="margin-top:6px;">
+        <label style="font-size:12.5px;color:#cbd5e1;"><input type="checkbox" id="chkReticle" checked> 顯示中央準星（不會印在照片）</label>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>GPS 與方位角參數（寫入 EXIF，不顯示於照片）</h3>
+      <div class="field">
+        <label>方位角參考（EXIF GPSImgDirectionRef）</label>
+        <select id="selDirRef">
+          <option value="M">M — 磁北（Magnetic North，預設）</option>
+          <option value="T">T — 真北（True North）</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>現場羅盤固定偏移微調（°，預設 0；例：磁偏角 -4°）</label>
+        <input type="number" id="inpDirOffset" step="0.5" value="0">
+      </div>
+      <div class="hint">
+        寫入 EXIF 欄位：GPS 經緯度（約 0.0003m 編碼精度）、水平定位精度 <strong>GPSHPositioningError (0x001F)</strong>、方位角 <strong>GPSImgDirection (0x0011)</strong>、海拔、UTC 時間、原始拍攝時間與 UserComment JSON（含倍率、鏡頭模式、仰俯角與精度）。
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>選用：Google Drive 自動上傳接口（可留空）</h3>
+      <div class="field">
+        <label>Apps Script Web App URL（留空則純本機打包 ZIP 下載）</label>
+        <input type="url" id="inpGasUrl" placeholder="https://script.google.com/macros/s/.../exec">
+      </div>
+      <div class="hint">此網址僅用於相簿裡手動按「上傳至雲端」，一般離線勘查完全不需填寫。</div>
+    </div>
+  </div>
+</div>
+
+<!-- 本場次相簿視窗 -->
+<div class="modal" id="galleryModal">
+  <div class="modal-hdr">
+    <h2 id="galleryTitle">本場次相簿（0 張）</h2>
+    <button class="btn sm" data-close="galleryModal">返回相機</button>
+  </div>
+  <div class="modal-body">
+    <div class="hint">所有照片與 metadata 均已保存在瀏覽器本機（IndexedDB），重新整理也不會遺失。傳輸給電腦時建議按下方「打包下載 ZIP」，避免 LINE 壓縮洗掉 EXIF。</div>
+    <div class="gallery-grid" id="galleryGrid"></div>
+  </div>
+  <div class="modal-footer">
+    <button class="btn primary" id="btnDownloadZip">打包下載 ZIP（照片＋meta.json）</button>
+    <button class="btn" id="btnUploadGas" style="display:none">上傳至 Drive</button>
+    <button class="btn danger" id="btnClearSession" style="flex:0 0 auto;min-width:84px;">清空本場</button>
+  </div>
+</div>
+
+<canvas id="capCanvas" style="display:none"></canvas>
+
+<script>
+(() => {
+  'use strict';
+
+  // =========================================================================
+  // 1. 常數與本機狀態
+  // =========================================================================
+  const DB_NAME = 'FieldCamDB_v1';
+  const STORE_NAME = 'photos';
+  const CFG_KEY = 'FieldCamCfg_v1';
+
+  const defaultCfg = {
+    prefix: '',
+    res: '1600x1200',
+    quality: 0.86,
+    showGrid: false,
+    showReticle: true,
+    dirRef: 'M',
+    dirOffset: 0,
+    gasUrl: '',
+    lensMap: { '0.6x': '', '1x': '', '3x': '' }, // deviceId bindings
+  };
+  let cfg = loadCfg();
+  let db = null;
+  let photos = [];
+  let currentStream = null;
+  let currentTrack = null;
+  let activeDeviceId = '';
+  let activeLens = '1x';
+  let activeLensMode = 'auto'; // 'physical' | 'hw-zoom' | 'crop-zoom'
+  let activeZoomFactor = 1.0;  // canvas crop zoom factor
+  let allVideoDevices = [];
+
+  // 感測器即時狀態
+  let gpsState = { lat: null, lon: null, alt: null, acc: null, ts: 0 };
+  let dirState = { deg: null, rawDeg: null, tilt: null, abs: false, ts: 0, sinAvg: 0, cosAvg: 1, hasInit: false };
+  let geoWatchId = null;
+
+  const $ = (id) => document.getElementById(id);
+
+  function loadCfg() {
+    try {
+      const s = JSON.parse(localStorage.getItem(CFG_KEY) || '{}');
+      return Object.assign({}, defaultCfg, s, { lensMap: Object.assign({}, defaultCfg.lensMap, s.lensMap || {}) });
+    } catch {
+      return JSON.parse(JSON.stringify(defaultCfg));
+    }
+  }
+  function saveCfg() {
+    localStorage.setItem(CFG_KEY, JSON.stringify(cfg));
+  }
+
+  // 環境 HTTPS 檢查
+  if (!window.isSecureContext && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
+    const ew = $('envWarn');
+    ew.style.display = 'block';
+    ew.innerHTML = '⚠ 目前不是 HTTPS 安全連線，Android Chrome 會封鎖相機、GPS 與羅盤。請將本檔放上 <strong>GitHub Pages / Netlify</strong>（免費 HTTPS）後再於 S23 開啟。';
+  }
+  if ('serviceWorker' in navigator && window.isSecureContext) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+
+  // =========================================================================
+  // 2. IndexedDB（持久化儲存照片 Blob，重新整理不遺失）
+  // =========================================================================
+  function openDb() {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open(DB_NAME, 1);
+      req.onupgradeneeded = (e) => {
+        const d = e.target.result;
+        if (!d.objectStoreNames.contains(STORE_NAME)) {
+          d.createObjectStore(STORE_NAME, { keyPath: 'id', autoIncrement: true });
+        }
+      };
+      req.onsuccess = (e) => { db = e.target.result; resolve(db); };
+      req.onerror = () => reject(req.error);
+    });
+  }
+  function dbGetAll() {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).getAll();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => reject(req.error);
+    });
+  }
+  function dbAdd(record) {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const req = tx.objectStore(STORE_NAME).add(record);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+  function dbPut(record) {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const req = tx.objectStore(STORE_NAME).put(record);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+  function dbDelete(id) {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const req = tx.objectStore(STORE_NAME).delete(id);
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+    });
+  }
+  function dbClear() {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const req = tx.objectStore(STORE_NAME).clear();
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  // =========================================================================
+  // 3. 純 JS EXIF APP1 二進位寫入器（Little-Endian TIFF 'II'，零 CDN）
+  // =========================================================================
+  function writeExifToJpeg(jpegBytes, meta) {
+    const enc = new TextEncoder();
+    const u16 = (v) => new Uint8Array([v & 0xFF, (v >> 8) & 0xFF]);
+    const u32 = (v) => new Uint8Array([v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >>> 24) & 0xFF]);
+    const rat = (num, den) => concatBytes([u32(Math.max(0, Math.round(num))), u32(Math.max(1, Math.round(den)))]);
+    const ascii = (str) => concatBytes([enc.encode(str), new Uint8Array([0])]);
+
+    function degToDms(deg) {
+      const a = Math.abs(Number(deg));
+      let d = Math.floor(a);
+      const rem = (a - d) * 60;
+      let m = Math.floor(rem);
+      let s = Math.round((rem - m) * 60 * 10000);
+      if (s >= 600000) { s = 0; m += 1; }
+      if (m >= 60) { m = 0; d += 1; }
+      return concatBytes([rat(d, 1), rat(m, 1), rat(s, 10000)]);
+    }
+    function encodeIfd(entries, startOff) {
+      entries.sort((a, b) => a.tag - b.tag);
+      const chunks = [u16(entries.length)];
+      const extras = [];
+      let curOff = startOff + 2 + entries.length * 12 + 4;
+      for (const e of entries) {
+        chunks.push(u16(e.tag), u16(e.type), u32(e.count));
+        if (e.data.length <= 4) {
+          const pad = new Uint8Array(4);
+          pad.set(e.data);
+          chunks.push(pad);
+        } else {
+          chunks.push(u32(curOff));
+          extras.push(e.data);
+          curOff += e.data.length;
+          if (e.data.length % 2 === 1) {
+            extras.push(new Uint8Array([0]));
+            curOff += 1;
+          }
+        }
+      }
+      chunks.push(u32(0)); // next IFD = 0
+      return { bytes: concatBytes(chunks), extra: concatBytes(extras), endOff: curOff };
+    }
+
+    const dt = meta.dateObj || new Date();
+    const p2 = (n) => String(n).padStart(2, '0');
+    const localStr = `${dt.getFullYear()}:${p2(dt.getMonth()+1)}:${p2(dt.getDate())} ${p2(dt.getHours())}:${p2(dt.getMinutes())}:${p2(dt.getSeconds())}`;
+    const utcDateStr = `${dt.getUTCFullYear()}:${p2(dt.getUTCMonth()+1)}:${p2(dt.getUTCDate())}`;
+    const dtB = ascii(localStr);
+    const gpsDateB = ascii(utcDateStr);
+    const gpsTimeB = concatBytes([rat(dt.getUTCHours(), 1), rat(dt.getUTCMinutes(), 1), rat(dt.getUTCSeconds(), 1)]);
+
+    const makeB = ascii('Samsung');
+    const modelB = ascii(`Galaxy S23 WebCam (${meta.lens || '1x'})`);
+    const softB = ascii('FieldCamPWA v1.0');
+    const commentObj = {
+      seq: meta.seq,
+      lens: meta.lens,
+      mode: meta.lensMode,
+      accM: meta.acc !== null ? Number(meta.acc.toFixed(2)) : null,
+      dirDeg: meta.dirDeg !== null ? Number(meta.dirDeg.toFixed(2)) : null,
+      dirRef: meta.dirRef,
+      abs: !!meta.dirAbs,
+      tiltDeg: meta.tilt !== null ? Number(meta.tilt.toFixed(1)) : null,
+      lat: meta.lat !== null ? Number(meta.lat.toFixed(7)) : null,
+      lon: meta.lon !== null ? Number(meta.lon.toFixed(7)) : null,
+    };
+    const ucPayload = enc.encode(JSON.stringify(commentObj));
+    const ucB = concatBytes([new Uint8Array([0x41,0x53,0x43,0x49,0x49,0x00,0x00,0x00]), ucPayload]);
+
+    const ifd0Dummy = [
+      { tag: 0x010F, type: 2, count: makeB.length, data: makeB },
+      { tag: 0x0110, type: 2, count: modelB.length, data: modelB },
+      { tag: 0x0112, type: 3, count: 1, data: u16(1) },
+      { tag: 0x0131, type: 2, count: softB.length, data: softB },
+      { tag: 0x0132, type: 2, count: dtB.length, data: dtB },
+      { tag: 0x8769, type: 4, count: 1, data: u32(0) },
+      { tag: 0x8825, type: 4, count: 1, data: u32(0) },
+    ];
+    const d0 = encodeIfd(ifd0Dummy, 8);
+    const exifOff = d0.endOff;
+
+    const exifEntries = [
+      { tag: 0x9000, type: 7, count: 4, data: enc.encode('0232') },
+      { tag: 0x9003, type: 2, count: dtB.length, data: dtB },
+      { tag: 0x9004, type: 2, count: dtB.length, data: dtB },
+      { tag: 0x9286, type: 7, count: ucB.length, data: ucB },
+    ];
+    const exifEnc = encodeIfd(exifEntries, exifOff);
+    const gpsOff = exifEnc.endOff;
+
+    const gpsEntries = [
+      { tag: 0x0000, type: 1, count: 4, data: new Uint8Array([2, 3, 0, 0]) },
+    ];
+    if (meta.lat !== null && meta.lon !== null) {
+      gpsEntries.push({ tag: 0x0001, type: 2, count: 2, data: ascii(meta.lat >= 0 ? 'N' : 'S') });
+      gpsEntries.push({ tag: 0x0002, type: 5, count: 3, data: degToDms(meta.lat) });
+      gpsEntries.push({ tag: 0x0003, type: 2, count: 2, data: ascii(meta.lon >= 0 ? 'E' : 'W') });
+      gpsEntries.push({ tag: 0x0004, type: 5, count: 3, data: degToDms(meta.lon) });
+      gpsEntries.push({ tag: 0x0007, type: 5, count: 3, data: gpsTimeB });
+      gpsEntries.push({ tag: 0x001D, type: 2, count: gpsDateB.length, data: gpsDateB });
+    }
+    if (meta.alt !== null && isFinite(meta.alt)) {
+      gpsEntries.push({ tag: 0x0005, type: 1, count: 1, data: new Uint8Array([meta.alt >= 0 ? 0 : 1]) });
+      gpsEntries.push({ tag: 0x0006, type: 5, count: 1, data: rat(Math.abs(meta.alt) * 100, 100) });
+    }
+    if (meta.dirDeg !== null && isFinite(meta.dirDeg)) {
+      const normDir = ((meta.dirDeg % 360) + 360) % 360;
+      gpsEntries.push({ tag: 0x0010, type: 2, count: 2, data: ascii(meta.dirRef === 'T' ? 'T' : 'M') });
+      gpsEntries.push({ tag: 0x0011, type: 5, count: 1, data: rat(normDir * 100, 100) });
+    }
+    if (meta.acc !== null && isFinite(meta.acc)) {
+      gpsEntries.push({ tag: 0x001F, type: 5, count: 1, data: rat(Math.max(0, meta.acc) * 100, 100) });
+    }
+    const gpsEnc = encodeIfd(gpsEntries, gpsOff);
+
+    const ifd0Final = [
+      { tag: 0x010F, type: 2, count: makeB.length, data: makeB },
+      { tag: 0x0110, type: 2, count: modelB.length, data: modelB },
+      { tag: 0x0112, type: 3, count: 1, data: u16(1) },
+      { tag: 0x0131, type: 2, count: softB.length, data: softB },
+      { tag: 0x0132, type: 2, count: dtB.length, data: dtB },
+      { tag: 0x8769, type: 4, count: 1, data: u32(exifOff) },
+      { tag: 0x8825, type: 4, count: 1, data: u32(gpsOff) },
+    ];
+    const ifd0Enc = encodeIfd(ifd0Final, 8);
+    const tiffHeader = concatBytes([new Uint8Array([0x49, 0x49]), u16(0x002A), u32(8)]);
+    const app1Body = concatBytes([enc.encode('Exif'), new Uint8Array([0, 0]), tiffHeader, ifd0Enc.bytes, ifd0Enc.extra, exifEnc.bytes, exifEnc.extra, gpsEnc.bytes, gpsEnc.extra]);
+    const app1Len = app1Body.length + 2;
+    const app1Seg = concatBytes([new Uint8Array([0xFF, 0xE1, (app1Len >> 8) & 0xFF, app1Len & 0xFF]), app1Body]);
+
+    // 確認 SOI 並移除既有 Exif APP1 後插入新 APP1
+    if (jpegBytes[0] !== 0xFF || jpegBytes[1] !== 0xD8) return jpegBytes;
+    const parts = [new Uint8Array([0xFF, 0xD8]), app1Seg];
+    let pos = 2;
+    while (pos + 4 < jpegBytes.length && jpegBytes[pos] === 0xFF) {
+      const marker = jpegBytes[pos + 1];
+      if (marker === 0xDA || marker === 0xD9) break;
+      const segLen = (jpegBytes[pos + 2] << 8) | jpegBytes[pos + 3];
+      const isExif = marker === 0xE1 && jpegBytes[pos+4] === 0x45 && jpegBytes[pos+5] === 0x78 && jpegBytes[pos+6] === 0x69 && jpegBytes[pos+7] === 0x66 && jpegBytes[pos+8] === 0 && jpegBytes[pos+9] === 0;
+      if (!isExif) {
+        parts.push(jpegBytes.slice(pos, pos + 2 + segLen));
+      }
+      pos += 2 + segLen;
+    }
+    parts.push(jpegBytes.slice(pos));
+    return concatBytes(parts);
+  }
+
+  function concatBytes(arrs) {
+    let total = 0;
+    for (const a of arrs) total += a.length;
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (const a of arrs) { out.set(a, off); off += a.length; }
+    return out;
+  }
+
+  // =========================================================================
+  // 4. 純 JS STORE ZIP 打包器（JPG 本身已壓縮，零 CDN、極速打包）
+  // =========================================================================
+  const CRC_TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      t[i] = c >>> 0;
+    }
+    return t;
+  })();
+  function crc32(bytes) {
+    let c = 0xFFFFFFFF;
+    for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+  function buildZipStore(files) {
+    // files: [{ name: '01.jpg', bytes: Uint8Array }]
+    const enc = new TextEncoder();
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+    const now = new Date();
+    const dosTime = ((now.getHours() & 0x1F) << 11) | ((now.getMinutes() & 0x3F) << 5) | ((now.getSeconds() >> 1) & 0x1F);
+    const dosDate = (((now.getFullYear() - 1980) & 0x7F) << 9) | (((now.getMonth() + 1) & 0x0F) << 5) | (now.getDate() & 0x1F);
+
+    const w16 = (dv, o, v) => dv.setUint16(o, v & 0xFFFF, true);
+    const w32 = (dv, o, v) => dv.setUint32(o, v >>> 0, true);
+
+    for (const f of files) {
+      const nameB = enc.encode(f.name);
+      const data = f.bytes;
+      const crc = crc32(data);
+
+      const lh = new Uint8Array(30 + nameB.length);
+      const ldv = new DataView(lh.buffer);
+      w32(ldv, 0, 0x04034b50);
+      w16(ldv, 4, 20);
+      w16(ldv, 6, 0x0800); // UTF-8 filename flag
+      w16(ldv, 8, 0);      // STORE
+      w16(ldv, 10, dosTime);
+      w16(ldv, 12, dosDate);
+      w32(ldv, 14, crc);
+      w32(ldv, 18, data.length);
+      w32(ldv, 22, data.length);
+      w16(ldv, 26, nameB.length);
+      w16(ldv, 28, 0);
+      lh.set(nameB, 30);
+      localParts.push(lh, data);
+
+      const ch = new Uint8Array(46 + nameB.length);
+      const cdv = new DataView(ch.buffer);
+      w32(cdv, 0, 0x02014b50);
+      w16(cdv, 4, 20);
+      w16(cdv, 6, 20);
+      w16(cdv, 8, 0x0800);
+      w16(cdv, 10, 0);
+      w16(cdv, 12, dosTime);
+      w16(cdv, 14, dosDate);
+      w32(cdv, 16, crc);
+      w32(cdv, 20, data.length);
+      w32(cdv, 24, data.length);
+      w16(cdv, 28, nameB.length);
+      w16(cdv, 30, 0);
+      w16(cdv, 32, 0);
+      w16(cdv, 34, 0);
+      w16(cdv, 36, 0);
+      w32(cdv, 38, 0);
+      w32(cdv, 42, offset);
+      ch.set(nameB, 46);
+      centralParts.push(ch);
+
+      offset += lh.length + data.length;
+    }
+    const cdSize = centralParts.reduce((s, p) => s + p.length, 0);
+    const eocd = new Uint8Array(22);
+    const edv = new DataView(eocd.buffer);
+    w32(edv, 0, 0x06054b50);
+    w16(edv, 4, 0); w16(edv, 6, 0);
+    w16(edv, 8, files.length); w16(edv, 10, files.length);
+    w32(edv, 12, cdSize); w32(edv, 16, offset);
+    w16(edv, 20, 0);
+    return new Blob(concatBytesList([...localParts, ...centralParts, eocd]), { type: 'application/zip' });
+  }
+  function concatBytesList(arr) { return arr; }
+
+  // =========================================================================
+  // 5. GPS 與 3D 傾角補償羅盤方位角
+  // =========================================================================
+  function startSensors() {
+    if (navigator.geolocation && geoWatchId === null) {
+      geoWatchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          gpsState = {
+            lat: pos.coords.latitude,
+            lon: pos.coords.longitude,
+            alt: pos.coords.altitude,
+            acc: pos.coords.accuracy,
+            ts: pos.timestamp || Date.now(),
+          };
+          updateHud();
+        },
+        (err) => {
+          $('gpsDot').className = 'dot bad';
+          $('gpsText').textContent = 'GPS 異常';
+          $('coordText').textContent = 'GPS：' + (err.message || '權限被拒絕');
+        },
+        { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
+      );
+    }
+
+    // iOS Safari 權限要求（Android Chrome 不會有此函式）
+    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+      DeviceOrientationEvent.requestPermission().then((res) => {
+        if (res === 'granted') attachOrientationListeners();
+      }).catch(() => {});
+    } else {
+      attachOrientationListeners();
+    }
+  }
+
+  let orientBound = false;
+  function attachOrientationListeners() {
+    if (orientBound) return;
+    orientBound = true;
+    const hasAbs = 'ondeviceorientationabsolute' in window;
+    if (hasAbs) {
+      window.addEventListener('deviceorientationabsolute', (e) => handleOrientation(e, true), true);
+    }
+    window.addEventListener('deviceorientation', (e) => {
+      if (e.webkitCompassHeading !== undefined && e.webkitCompassHeading !== null) {
+        // iOS Safari 真北/磁北
+        applySmoothedHeading(e.webkitCompassHeading, null, true);
+      } else if (!hasAbs && e.alpha !== null) {
+        handleOrientation(e, !!e.absolute);
+      }
+    }, true);
+  }
+
+  function handleOrientation(e, isAbs) {
+    if (e.alpha === null || e.beta === null || e.gamma === null) return;
+    const rad = Math.PI / 180;
+    const a = e.alpha * rad, b = e.beta * rad, g = e.gamma * rad;
+    const cZ = Math.cos(a), sZ = Math.sin(a);
+    const cX = Math.cos(b), sX = Math.sin(b);
+    const cY = Math.cos(g), sY = Math.sin(g);
+    // 後鏡頭朝向 (0, 0, -1) 經 W3C Rz(alpha)*Rx(beta)*Ry(gamma) 轉換至地球座標 (E, N, U)
+    let E = -(cZ * sY + sZ * sX * cY);
+    let N = -(sZ * sY - cZ * sX * cY);
+    const U = -(cX * cY);
+    const tilt = Math.asin(Math.max(-1, Math.min(1, U))) * 180 / Math.PI;
+    const horiz = Math.hypot(E, N);
+    if (horiz < 0.12) {
+      // 手機幾乎平放俯拍或仰拍頂板 -> 退回機頂方向向量 (0, 1, 0)
+      E = -sZ * cX;
+      N = cZ * cX;
+    }
+    if (Math.hypot(E, N) < 1e-6) return;
+    const rawHdg = ((Math.atan2(E, N) * 180 / Math.PI) % 360 + 360) % 360;
+    applySmoothedHeading(rawHdg, tilt, isAbs);
+  }
+
+  function applySmoothedHeading(rawDeg, tilt, isAbs) {
+    const rad = rawDeg * Math.PI / 180;
+    const alphaSmooth = 0.25;
+    if (!dirState.hasInit) {
+      dirState.sinAvg = Math.sin(rad);
+      dirState.cosAvg = Math.cos(rad);
+      dirState.hasInit = true;
+    } else {
+      dirState.sinAvg = dirState.sinAvg * (1 - alphaSmooth) + Math.sin(rad) * alphaSmooth;
+      dirState.cosAvg = dirState.cosAvg * (1 - alphaSmooth) + Math.cos(rad) * alphaSmooth;
+    }
+    const smoothed = ((Math.atan2(dirState.sinAvg, dirState.cosAvg) * 180 / Math.PI) % 360 + 360) % 360;
+    const offset = parseFloat(cfg.dirOffset || 0) || 0;
+    dirState.rawDeg = rawDeg;
+    dirState.deg = ((smoothed + offset) % 360 + 360) % 360;
+    dirState.tilt = tilt;
+    dirState.abs = !!isAbs;
+    dirState.ts = Date.now();
+    updateHud();
+  }
+
+  function degToCompassLabel(d) {
+    if (d === null || !isFinite(d)) return '';
+    const labels = ['北', '東北', '東', '東南', '南', '西南', '西', '西北'];
+    return labels[Math.round(d / 45) % 8];
+  }
+
+  function updateHud() {
+    if (gpsState.lat !== null && gpsState.acc !== null) {
+      const a = gpsState.acc;
+      $('gpsDot').className = 'dot ' + (a <= 6 ? 'ok' : (a <= 12 ? 'warn' : 'bad'));
+      $('gpsText').textContent = `GPS ±${a.toFixed(1)}m`;
+      $('coordText').textContent = `座標：${gpsState.lat.toFixed(6)}, ${gpsState.lon.toFixed(6)}`;
+    }
+    if (dirState.deg !== null) {
+      $('dirDot').className = 'dot ' + (dirState.abs ? 'ok' : 'warn');
+      $('dirText').textContent = `${Math.round(dirState.deg)}° ${degToCompassLabel(dirState.deg)}${dirState.abs ? '' : '(相)'}`;
+      $('tiltText').textContent = dirState.tilt !== null ? `仰俯：${dirState.tilt >= 0 ? '+' : ''}${dirState.tilt.toFixed(0)}°` : '仰俯：--°';
+    }
+  }
+
+  // =========================================================================
+  // 6. S23 多鏡頭偵測與智慧切換（0.6x / 1x / 2x / 3x）
+  // =========================================================================
+  async function startCamera(lens = '1x', explicitDeviceId = null) {
+    const overlay = $('camOverlay');
+    try {
+      const target = await resolveLensTarget(lens, explicitDeviceId);
+      await openStream(target.deviceId, target.zoomReq);
+      await refreshDeviceList();
+
+      activeLens = lens;
+      if (target.isBoundPreview) {
+        activeLensMode = 'physical';
+        activeZoomFactor = 1.0;
+        $('lensStatusBadge').textContent = '鏡頭預覽測試中';
+      } else {
+        await applyZoomLogic(target.desiredZoom, target.isPhysicalLens);
+      }
+      highlightLensButtons();
+      overlay.style.display = 'none';
+      if (target.warnMsg) showToast(target.warnMsg, 2600);
+    } catch (err) {
+      overlay.style.display = 'flex';
+      $('camErrMsg').textContent = '無法啟動相機：' + (err.message || err.name || '請確認已允許權限並使用 HTTPS');
+    }
+  }
+
+  async function openStream(deviceId, zoomHint) {
+    stopStream();
+    const videoConstraints = {
+      width: { ideal: 1920 },
+      height: { ideal: 1440 },
+    };
+    if (deviceId) {
+      videoConstraints.deviceId = { exact: deviceId };
+    } else {
+      videoConstraints.facingMode = { ideal: 'environment' };
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
+    currentStream = stream;
+    currentTrack = stream.getVideoTracks()[0];
+    activeDeviceId = (currentTrack.getSettings && currentTrack.getSettings().deviceId) || deviceId || '';
+    const v = $('video');
+    v.srcObject = stream;
+    v.style.transform = 'scale(1)';
+    await v.play();
+    // 預留極短時間給硬體初始化
+    if (zoomHint && zoomHint > 1) {
+      // handled in applyZoomLogic
+    }
+  }
+
+  function stopStream() {
+    if (currentStream) {
+      currentStream.getTracks().forEach((t) => t.stop());
+      currentStream = null;
+      currentTrack = null;
+    }
+  }
+
+  async function refreshDeviceList() {
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    allVideoDevices = devs.filter((d) => d.kind === 'videoinput');
+    autoGuessLensBindingsIfEmpty();
+    updateLensButtonsAvailability();
+  }
+
+  function autoGuessLensBindingsIfEmpty() {
+    const back = allVideoDevices.filter((d) => !/front|user|selfie|前/i.test(d.label || ''));
+    if (!cfg.lensMap['1x'] && back.length > 0) {
+      const main = back.find((d) => /\b0\b|wide|main|主/i.test(d.label) && !/ultra|tele|0\.6|0\.5|3x/i.test(d.label)) || back[0];
+      cfg.lensMap['1x'] = main.deviceId;
+    }
+    if (!cfg.lensMap['0.6x'] && back.length > 1) {
+      const uw = back.find((d) => /ultra|0\.6|0\.5|超廣/i.test(d.label) && d.deviceId !== cfg.lensMap['1x']);
+      if (uw) cfg.lensMap['0.6x'] = uw.deviceId;
+    }
+    if (!cfg.lensMap['3x'] && back.length > 1) {
+      const tele = back.find((d) => /tele|3x|望遠/i.test(d.label) && d.deviceId !== cfg.lensMap['1x'] && d.deviceId !== cfg.lensMap['0.6x']);
+      if (tele) cfg.lensMap['3x'] = tele.deviceId;
+    }
+    saveCfg();
+  }
+
+  function updateLensButtonsAvailability() {
+    document.querySelectorAll('.lens-btn').forEach((btn) => {
+      const l = btn.dataset.lens;
+      if (l === '0.6x') {
+        btn.classList.toggle('missing', !cfg.lensMap['0.6x']);
+      } else {
+        btn.classList.remove('missing');
+      }
+    });
+  }
+
+  async function resolveLensTarget(lens, explicitDeviceId) {
+    if (explicitDeviceId) {
+      return { deviceId: explicitDeviceId, desiredZoom: 1, isPhysicalLens: true, isBoundPreview: true, warnMsg: '' };
+    }
+    const m = cfg.lensMap || {};
+    if (lens === '0.6x') {
+      if (m['0.6x']) return { deviceId: m['0.6x'], desiredZoom: 1, isPhysicalLens: true, warnMsg: '' };
+      return {
+        deviceId: m['1x'] || '',
+        desiredZoom: 0.6,
+        isPhysicalLens: false,
+        warnMsg: 'Chrome 未自動露出 0.6x 超廣角；可點「⚙ 鏡頭/設定」逐顆測試綁定',
+      };
+    }
+    if (lens === '1x') {
+      return { deviceId: m['1x'] || '', desiredZoom: 1, isPhysicalLens: true, warnMsg: '' };
+    }
+    if (lens === '2x') {
+      return { deviceId: m['1x'] || '', desiredZoom: 2, isPhysicalLens: false, warnMsg: '' };
+    }
+    if (lens === '3x') {
+      if (m['3x']) return { deviceId: m['3x'], desiredZoom: 1, isPhysicalLens: true, warnMsg: '' };
+      return {
+        deviceId: m['1x'] || '',
+        desiredZoom: 3,
+        isPhysicalLens: false,
+        warnMsg: '尚未綁定 3x 物理鏡頭，暫用主鏡 3x 變焦（可至「⚙ 鏡頭/設定」綁定）',
+      };
+    }
+    return { deviceId: m['1x'] || '', desiredZoom: 1, isPhysicalLens: true, warnMsg: '' };
+  }
+
+  async function applyZoomLogic(desiredZoom, isPhysicalLens) {
+    const v = $('video');
+    activeZoomFactor = 1.0;
+    if (!currentTrack) return;
+
+    const caps = (currentTrack.getCapabilities && currentTrack.getCapabilities()) || {};
+    if (isPhysicalLens && desiredZoom === 1) {
+      // 若該物理鏡頭支援 zoom，先重置回 1x
+      if (caps.zoom && caps.zoom.min <= 1 && caps.zoom.max >= 1) {
+        try { await currentTrack.applyConstraints({ advanced: [{ zoom: 1 }] }); } catch {}
+      }
+      v.style.transform = 'scale(1)';
+      activeLensMode = 'physical';
+      $('lensStatusBadge').textContent = `${activeLens} 物理鏡頭`;
+      return;
+    }
+
+    // 嘗試硬體 zoom
+    if (caps.zoom && desiredZoom >= caps.zoom.min && desiredZoom <= caps.zoom.max) {
+      try {
+        await currentTrack.applyConstraints({ advanced: [{ zoom: desiredZoom }] });
+        v.style.transform = 'scale(1)';
+        activeLensMode = 'hw-zoom';
+        activeZoomFactor = 1.0;
+        $('lensStatusBadge').textContent = `${activeLens} 硬體變焦`;
+        return;
+      } catch {}
+    }
+
+    // 無硬體 zoom 時：0.6x 無法軟體放大視野，只能誠實顯示 1x；2x/3x 使用數位裁切並同步預覽
+    if (desiredZoom < 1) {
+      v.style.transform = 'scale(1)';
+      activeLensMode = 'fallback-1x';
+      activeZoomFactor = 1.0;
+      $('lensStatusBadge').textContent = '未偵測 0.6x (實拍1x)';
+    } else {
+      v.style.transform = `scale(${desiredZoom})`;
+      activeLensMode = 'crop-zoom';
+      activeZoomFactor = desiredZoom;
+      $('lensStatusBadge').textContent = `${activeLens} 數位裁切`;
+    }
+  }
+
+  function highlightLensButtons() {
+    document.querySelectorAll('.lens-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.lens === activeLens);
+    });
+  }
+
+  // =========================================================================
+  // 7. 拍照流程（完全無像素浮水印 → EXIF 寫入 → 存 IndexedDB）
+  // =========================================================================
+  async function takePhoto() {
+    const v = $('video');
+    if (!currentStream || v.readyState < 2) {
+      showToast('相機尚未就緒');
+      return;
+    }
+    // 畫面快門反饋
+    const fl = $('flash');
+    fl.classList.add('on');
+    setTimeout(() => fl.classList.remove('on'), 60);
+    if (navigator.vibrate) try { navigator.vibrate(25); } catch {}
+
+    const vw = v.videoWidth;
+    const vh = v.videoHeight;
+    // 先取最大置中 4:3 區域
+    const targetRatio = 4 / 3;
+    let baseW = vw, baseH = vh;
+    if (vw / vh > targetRatio) {
+      baseW = vh * targetRatio;
+    } else {
+      baseH = vw / targetRatio;
+    }
+    // 套用數位裁切縮放（硬體 zoom 或物理鏡頭時 activeZoomFactor === 1）
+    const sw = baseW / activeZoomFactor;
+    const sh = baseH / activeZoomFactor;
+    const sx = (vw - sw) / 2;
+    const sy = (vh - sh) / 2;
+
+    let outW, outH;
+    if (cfg.res === '800x600') { outW = 800; outH = 600; }
+    else if (cfg.res === 'native') { outW = Math.round(sw); outH = Math.round(sh); }
+    else { outW = 1600; outH = 1200; }
+
+    const c = $('capCanvas');
+    c.width = outW;
+    c.height = outH;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(v, sx, sy, sw, sh, 0, 0, outW, outH);
+
+    const blobRaw = await new Promise((res) => c.toBlob(res, 'image/jpeg', Number(cfg.quality) || 0.86));
+    const buf = new Uint8Array(await blobRaw.arrayBuffer());
+
+    const nextSeq = photos.length > 0 ? Math.max(...photos.map((p) => p.seq || 0)) + 1 : 1;
+    const p2 = (n) => String(n).padStart(2, '0');
+    const prefix = (cfg.prefix || '').trim().replace(/[\\/:*?"<>|\s]+/g, '');
+    const fileName = prefix ? `${prefix}_${p2(nextSeq)}.jpg` : `${p2(nextSeq)}.jpg`;
+    const now = new Date();
+
+    const meta = {
+      seq: nextSeq,
+      fileName,
+      timestamp: now.toISOString(),
+      dateObj: now,
+      lat: gpsState.lat,
+      lon: gpsState.lon,
+      alt: gpsState.alt,
+      acc: gpsState.acc,
+      dirDeg: dirState.deg,
+      dirRef: cfg.dirRef || 'M',
+      dirAbs: dirState.abs,
+      tilt: dirState.tilt,
+      lens: activeLensMode === 'fallback-1x' ? '1x' : activeLens,
+      lensMode: activeLensMode,
+      width: outW,
+      height: outH,
+      memo: '',
+    };
+
+    const finalBytes = writeExifToJpeg(buf, meta);
+    const finalBlob = new Blob([finalBytes], { type: 'image/jpeg' });
+    const record = Object.assign({}, meta, { blob: finalBlob });
+    delete record.dateObj;
+    const id = await dbAdd(record);
+    record.id = id;
+    photos.push(record);
+    updateThumbPreview();
+
+    const accStr = meta.acc !== null ? `±${meta.acc.toFixed(1)}m` : '無GPS';
+    const dirStr = meta.dirDeg !== null ? `${Math.round(meta.dirDeg)}°` : '無方位';
+    showToast(`已存 ${fileName}｜${meta.lens}｜${accStr}｜${dirStr}`, 2200);
+  }
+
+  let toastTimer = null;
+  function showToast(msg, ms = 1800) {
+    const t = $('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove('show'), ms);
+  }
+
+  function updateThumbPreview() {
+    $('thumbCnt').textContent = String(photos.length);
+    if (photos.length > 0) {
+      const latest = photos[photos.length - 1];
+      const img = $('thumbImg');
+      if (img.dataset.url) URL.revokeObjectURL(img.dataset.url);
+      const u = URL.createObjectURL(latest.blob);
+      img.src = u;
+      img.dataset.url = u;
+      img.style.display = 'block';
+      $('thumbPlaceholder').style.display = 'none';
+    } else {
+      $('thumbImg').style.display = 'none';
+      $('thumbPlaceholder').style.display = 'inline';
+    }
+  }
+
+  // =========================================================================
+  // 8. 設定與鏡頭綁定 UI
+  // =========================================================================
+  function renderCamList() {
+    const box = $('camListBox');
+    $('camCountHint').textContent = `偵測到 ${allVideoDevices.length} 顆鏡頭裝置`;
+    box.innerHTML = '';
+    if (allVideoDevices.length === 0) {
+      box.innerHTML = '<div class="hint">尚未偵測到鏡頭，請先啟動相機權限後再按「重新掃描鏡頭」。</div>';
+      return;
+    }
+    allVideoDevices.forEach((d, idx) => {
+      const el = document.createElement('div');
+      el.className = 'cam-item';
+      const tags = [];
+      if (cfg.lensMap['0.6x'] === d.deviceId) tags.push('0.6x');
+      if (cfg.lensMap['1x'] === d.deviceId) tags.push('1x');
+      if (cfg.lensMap['3x'] === d.deviceId) tags.push('3x');
+      const shortId = d.deviceId ? d.deviceId.slice(0, 10) + '…' : 'N/A';
+      el.innerHTML = `
+        <div class="cam-item-title">${idx + 1}. ${escapeHtml(d.label || '(未標記鏡頭)')} ${tags.length ? `<span style="color:#38bdf8">[已綁定: ${tags.join(',')}]</span>` : ''}</div>
+        <div class="cam-item-sub">ID: ${shortId}${d.deviceId === activeDeviceId ? ' ・ <strong>預覽中</strong>' : ''}</div>
+        <div class="cam-assign-row">
+          <button class="btn sm" data-act="preview" data-id="${escapeHtml(d.deviceId)}">預覽測試</button>
+          <button class="btn sm ${cfg.lensMap['0.6x'] === d.deviceId ? 'primary' : ''}" data-act="bind" data-slot="0.6x" data-id="${escapeHtml(d.deviceId)}">設為 0.6x</button>
+          <button class="btn sm ${cfg.lensMap['1x'] === d.deviceId ? 'primary' : ''}" data-act="bind" data-slot="1x" data-id="${escapeHtml(d.deviceId)}">設為 1x</button>
+          <button class="btn sm ${cfg.lensMap['3x'] === d.deviceId ? 'primary' : ''}" data-act="bind" data-slot="3x" data-id="${escapeHtml(d.deviceId)}">設為 3x</button>
+        </div>
+      `;
+      box.appendChild(el);
+    });
+    box.querySelectorAll('button').forEach((btn) => {
+      btn.onclick = async () => {
+        const id = btn.dataset.id;
+        if (btn.dataset.act === 'preview') {
+          await startCamera('1x', id);
+          renderCamList();
+        } else {
+          const slot = btn.dataset.slot;
+          cfg.lensMap[slot] = id;
+          saveCfg();
+          updateLensButtonsAvailability();
+          renderCamList();
+          showToast(`已將此鏡頭綁定為 ${slot}`);
+        }
+      };
+    });
+  }
+
+  function openSettings() {
+    $('inpPrefix').value = cfg.prefix || '';
+    $('selRes').value = cfg.res || '1600x1200';
+    $('selQuality').value = String(cfg.quality || 0.86);
+    $('chkGrid').checked = !!cfg.showGrid;
+    $('chkReticle').checked = cfg.showReticle !== false;
+    $('selDirRef').value = cfg.dirRef || 'M';
+    $('inpDirOffset').value = String(cfg.dirOffset || 0);
+    $('inpGasUrl').value = cfg.gasUrl || '';
+    renderCamList();
+    $('settingsModal').classList.add('open');
+  }
+
+  function syncUiOverlays() {
+    $('gridLines').style.display = cfg.showGrid ? 'block' : 'none';
+    $('reticle').style.display = cfg.showReticle !== false ? 'block' : 'none';
+    $('btnUploadGas').style.display = (cfg.gasUrl || '').trim() ? 'inline-block' : 'none';
+  }
+
+  // =========================================================================
+  // 9. 相簿與 ZIP / MetaJSON 匯出
+  // =========================================================================
+  function openGallery() {
+    $('galleryTitle').textContent = `本場次相簿（${photos.length} 張）`;
+    const grid = $('galleryGrid');
+    grid.innerHTML = '';
+    if (photos.length === 0) {
+      grid.innerHTML = '<div class="hint">尚無照片，返回相機拍攝後會顯示在這裡。</div>';
+    } else {
+      photos.forEach((p, idx) => {
+        const u = URL.createObjectURL(p.blob);
+        const card = document.createElement('div');
+        card.className = 'g-card';
+        const gpsStr = p.lat !== null ? `${p.lat.toFixed(5)}, ${p.lon.toFixed(5)} (±${p.acc ? p.acc.toFixed(1) : '?'}m)` : '無 GPS';
+        const dirStr = p.dirDeg !== null ? `${Math.round(p.dirDeg)}° ${degToCompassLabel(p.dirDeg)}` : '無方位';
+        card.innerHTML = `
+          <img src="${u}" alt="${escapeHtml(p.fileName)}">
+          <div class="g-meta">
+            <strong>${escapeHtml(p.fileName)}</strong> [${escapeHtml(p.lens || '1x')}]<br>
+            ${gpsStr}<br>
+            方位：${dirStr}
+            <input type="text" placeholder="備註（選填，不印在照片）" value="${escapeHtml(p.memo || '')}" style="margin-top:4px;padding:4px 6px;font-size:11px;">
+          </div>
+          <div class="g-actions">
+            <button class="btn sm" data-act="dl">存檔</button>
+            <button class="btn sm danger" data-act="del">刪除</button>
+          </div>
+        `;
+        const memoInp = card.querySelector('input');
+        memoInp.onchange = async () => {
+          p.memo = memoInp.value.trim();
+          await dbPut(p);
+        };
+        card.querySelector('[data-act="dl"]').onclick = () => triggerDownload(p.blob, p.fileName);
+        card.querySelector('[data-act="del"]').onclick = async () => {
+          if (!confirm(`確定刪除 ${p.fileName}？`)) return;
+          await dbDelete(p.id);
+          photos.splice(idx, 1);
+          updateThumbPreview();
+          openGallery();
+        };
+        grid.appendChild(card);
+      });
+    }
+    $('galleryModal').classList.add('open');
+  }
+
+  function triggerDownload(blob, fileName) {
+    const a = document.createElement('a');
+    const url = URL.createObjectURL(blob);
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+
+  function buildMetaJson() {
+    return {
+      schema: 'FieldCamMeta_v1',
+      exported_at: new Date().toISOString(),
+      count: photos.length,
+      dir_ref: cfg.dirRef || 'M',
+      note: '照片本體無浮水印；EXIF 與本檔皆含 GPS、精度(accM)與方位角(dirDeg)。',
+      photos: photos.map((p) => ({
+        seq: p.seq,
+        fileName: p.fileName,
+        timestamp: p.timestamp,
+        lat: p.lat,
+        lon: p.lon,
+        alt: p.alt,
+        accM: p.acc !== null ? Number(p.acc.toFixed(2)) : null,
+        dirDeg: p.dirDeg !== null ? Number(p.dirDeg.toFixed(2)) : null,
+        dirRef: p.dirRef || cfg.dirRef || 'M',
+        dirAbs: !!p.dirAbs,
+        tiltDeg: p.tilt !== null ? Number(p.tilt.toFixed(1)) : null,
+        lens: p.lens,
+        lensMode: p.lensMode,
+        width: p.width,
+        height: p.height,
+        memo: p.memo || '',
+      })),
+    };
+  }
+
+  async function downloadSessionZip() {
+    if (photos.length === 0) { alert('尚無照片可打包'); return; }
+    const btn = $('btnDownloadZip');
+    btn.disabled = true; btn.textContent = '打包中…';
+    try {
+      const files = [];
+      for (const p of photos) {
+        files.push({ name: p.fileName, bytes: new Uint8Array(await p.blob.arrayBuffer()) });
+      }
+      const metaStr = JSON.stringify(buildMetaJson(), null, 2);
+      files.push({ name: 'photos_meta.json', bytes: new TextEncoder().encode(metaStr) });
+      const zipBlob = buildZipStore(files);
+      const d = new Date();
+      const stamp = `${d.getFullYear()}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}_${String(d.getHours()).padStart(2,'0')}${String(d.getMinutes()).padStart(2,'0')}`;
+      const prefix = (cfg.prefix || '').trim().replace(/[\\/:*?"<>|\s]+/g, '');
+      const zipName = `${prefix ? prefix + '_' : '現場勘查照片_'}${stamp}.zip`;
+      triggerDownload(zipBlob, zipName);
+      showToast(`已打包 ${zipName}`, 2600);
+    } finally {
+      btn.disabled = false; btn.textContent = '打包下載 ZIP（照片＋meta.json）';
+    }
+  }
+
+  async function uploadToGas() {
+    const url = (cfg.gasUrl || '').trim();
+    if (!url || photos.length === 0) return;
+    const btn = $('btnUploadGas');
+    btn.disabled = true; btn.textContent = '上傳中…';
+    try {
+      const payload = buildMetaJson();
+      payload.files = [];
+      for (const p of photos) {
+        const b64 = await blobToBase64(p.blob);
+        payload.files.push({ name: p.fileName, mimeType: 'image/jpeg', base64: b64 });
+      }
+      await fetch(url, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(payload) });
+      alert('已送出上傳請求至 Apps Script Web App，請至 Google Drive 資料夾確認檔案。');
+    } catch (e) {
+      alert('上傳失敗：' + (e.message || e));
+    } finally {
+      btn.disabled = false; btn.textContent = '上傳至 Drive';
+    }
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((res, rej) => {
+      const r = new FileReader();
+      r.onload = () => res(String(r.result).split(',')[1] || '');
+      r.onerror = rej;
+      r.readAsDataURL(blob);
+    });
+  }
+
+  function escapeHtml(s) {
+    return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  // =========================================================================
+  // 10. 事件綁定與初始化
+  // =========================================================================
+  $('btnStartAll').onclick = async () => {
+    startSensors();
+    await startCamera(activeLens);
+  };
+  $('btnShutter').onclick = takePhoto;
+  $('btnSettings').onclick = openSettings;
+  $('btnGallery').onclick = openGallery;
+  $('btnRescanCams').onclick = async () => {
+    await refreshDeviceList();
+    renderCamList();
+    showToast(`重新掃描完成：${allVideoDevices.length} 顆`);
+  };
+  $('btnResetLensMap').onclick = () => {
+    cfg.lensMap = { '0.6x': '', '1x': '', '3x': '' };
+    saveCfg();
+    autoGuessLensBindingsIfEmpty();
+    renderCamList();
+    updateLensButtonsAvailability();
+  };
+  $('btnDownloadZip').onclick = downloadSessionZip;
+  $('btnUploadGas').onclick = uploadToGas;
+  $('btnClearSession').onclick = async () => {
+    if (photos.length === 0) return;
+    if (!confirm(`確定清空本場次共 ${photos.length} 張照片？建議先確認已打包下載 ZIP。`)) return;
+    await dbClear();
+    photos = [];
+    updateThumbPreview();
+    openGallery();
+  };
+
+  document.querySelectorAll('[data-close]').forEach((b) => {
+    b.onclick = () => $(b.dataset.close).classList.remove('open');
+  });
+  document.querySelectorAll('.lens-btn').forEach((b) => {
+    b.onclick = () => startCamera(b.dataset.lens);
+  });
+
+  // 即時儲存設定項
+  ['inpPrefix', 'selRes', 'selQuality', 'chkGrid', 'chkReticle', 'selDirRef', 'inpDirOffset', 'inpGasUrl'].forEach((id) => {
+    $(id).addEventListener('change', () => {
+      cfg.prefix = $('inpPrefix').value;
+      cfg.res = $('selRes').value;
+      cfg.quality = parseFloat($('selQuality').value) || 0.86;
+      cfg.showGrid = $('chkGrid').checked;
+      cfg.showReticle = $('chkReticle').checked;
+      cfg.dirRef = $('selDirRef').value;
+      cfg.dirOffset = parseFloat($('inpDirOffset').value) || 0;
+      cfg.gasUrl = $('inpGasUrl').value.trim();
+      saveCfg();
+      syncUiOverlays();
+    });
+  });
+
+  (async () => {
+    syncUiOverlays();
+    try {
+      await openDb();
+      photos = await dbGetAll();
+      updateThumbPreview();
+    } catch (e) {
+      console.warn('IndexedDB unavailable:', e);
+    }
+  })();
+})();
+</script>
+</body>
+</html>

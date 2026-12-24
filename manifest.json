@@ -1,0 +1,10 @@
+{
+  "name": "現場勘查 GPS＋方位角相機",
+  "short_name": "勘查相機",
+  "start_url": "./S23_GPS方位角相機.html",
+  "display": "standalone",
+  "background_color": "#0b0f17",
+  "theme_color": "#0f172a",
+  "orientation": "any",
+  "icons": []
+}
